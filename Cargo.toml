@@ -1,0 +1,43 @@
+[package]
+name = "valkey-oidc"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Valkey module: authenticate clients with an OIDC / Kubernetes ServiceAccount token as the AUTH password"
+license = "BSD-3-Clause"
+repository = "https://github.com/bmurray/valkey-oidc"
+publish = false
+
+[lib]
+# cdylib is the module; rlib lets the mint tool use the library.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Token minting for tests and hack/mint.rs; not part of the module.
+mint = []
+
+[[example]]
+name = "mint"
+path = "hack/mint.rs"
+required-features = ["mint"]
+
+[dependencies]
+# Module auth callbacks (BlockClientOnAuth) need the 7.2 API level; Valkey 8.0+
+# is the target.
+valkey-module = { version = "0.2.0", features = ["min-valkey-compatibility-version-8-0"] }
+# valkey_module!'s auth callback registration expands to paste::paste!.
+paste = "1.0.15"
+base64 = "0.23.1"
+ring = "0.17.14"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+time = { version = "0.3", features = ["parsing"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+webpki-root-certs = "1.0.12"
+
+[profile.release]
+lto = true
+codegen-units = 4
+strip = "debuginfo"
+# A panic must never unwind across the FFI boundary into Valkey.
+panic = "abort"
