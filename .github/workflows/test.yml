@@ -1,0 +1,22 @@
+name: Test
+on:
+  push: {}
+  pull_request: {}
+  workflow_dispatch: {}
+jobs:
+  test:
+    name: Unit tests, rustfmt, clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        run: make test
+
+  integration:
+    # Valkey with the module against a local HTTPS issuer (hack/integration.sh).
+    name: Integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Integration test
+        run: make integration

@@ -1,0 +1,31 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+jobs:
+  release:
+    name: Publish images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # publish to ghcr.io
+    steps:
+      - uses: actions/checkout@v7
+
+      # Don't publish anything the integration test hasn't passed on.
+      - name: Integration test
+        run: make integration
+
+      - name: Publish images
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          owner="ghcr.io/${{ github.repository_owner }}"
+          for pair in "valkey-oidc:Dockerfile" "valkey-oidc-module:Dockerfile.module"; do
+            name=${pair%%:*}; file=${pair#*:}
+            docker build -f "$file" \
+              --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+              -t "$owner/$name:${GITHUB_REF_NAME}" .
+            docker push "$owner/$name:${GITHUB_REF_NAME}"
+          done
