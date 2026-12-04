@@ -169,16 +169,17 @@ wait=$((loaded_at + 31 - $(date +%s)))
 [ "$wait" -le 0 ] || { echo "      (waiting ${wait}s for the refetch cooldown)"; sleep "$wait"; }
 rotated=$(token "$NS:agentorange" "" k2); all_tokens+=("$rotated")
 expect_ok "rotated key (new kid) accepted via refetch" agentorange "$rotated"
-for _ in $(seq 10); do # docker logs can lag a moment
+refetch_logged() { docker logs "$id-valkey" 2>&1 | grep -q 'unknown kid "k2": refetching the JWKS'; }
+for _ in $(seq 25); do # docker logs can lag a few seconds, for both containers
 	after=$(jwks_fetches)
-	[ "$after" -gt "$before" ] && break
+	[ "$after" -gt "$before" ] && refetch_logged && break
 	sleep 0.2
 done
-if [ "$after" -eq $((before + 1)) ] && docker logs "$id-valkey" 2>&1 | grep -q 'unknown kid "k2": refetching the JWKS'; then
+if [ "$after" -eq $((before + 1)) ] && refetch_logged; then
 	ok "  ...after blocking the client for one JWKS refetch"
 else
 	bad "  ...after blocking the client for one JWKS refetch" \
-		"JWKS fetches before $before, after $after"$'\n'"$(docker logs "$id-issuer" 2>&1 | tail -5)"
+		"JWKS fetches before $before, after $after; refetch logged: $(refetch_logged && echo yes || echo no)"$'\n'"$(docker logs "$id-issuer" 2>&1 | tail -5)"
 fi
 expect_ok "original key still accepted" agentorange "$good"
 
