@@ -21,9 +21,9 @@ use std::os::raw::c_int;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use valkey_module::logging::{log_notice, log_verbose, log_warning};
 use valkey_module::{
-    AUTH_HANDLED, BlockedClient, Context, Status, ValkeyError, ValkeyString, raw, valkey_module,
+    AUTH_HANDLED, BlockedClient, Context, MODULE_CONTEXT, Status, ValkeyError, ValkeyString, raw,
+    valkey_module,
 };
 
 use crate::cache::Cache;
@@ -228,24 +228,20 @@ fn start(args: &[ValkeyString]) -> Result<String, String> {
 fn fetch_and_log(fetcher: &Fetcher, last: &mut String) -> Result<KeySet, String> {
     match fetcher.fetch() {
         Ok((keys, warnings)) => {
-            let mut report = format!(
-                "<oidc> JWKS has {} key(s): {}",
-                keys.len(),
-                keys.kids().join(", ")
-            );
+            let mut report = format!("JWKS has {} key(s): {}", keys.len(), keys.kids().join(", "));
             for w in warnings {
                 report.push_str(&format!("; {w}"));
             }
             if *last != report {
-                log_notice(&report);
+                MODULE_CONTEXT.log_notice(&report);
                 *last = report;
             } else {
-                log_verbose(&report);
+                MODULE_CONTEXT.log_verbose(&report);
             }
             Ok(keys)
         }
         Err(e) => {
-            log_warning(format!("<oidc> fetching discovery/JWKS failed: {e}"));
+            MODULE_CONTEXT.log_warning(&format!("fetching discovery/JWKS failed: {e}"));
             last.clear();
             Err(e)
         }
