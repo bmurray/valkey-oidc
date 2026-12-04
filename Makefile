@@ -1,7 +1,6 @@
 # Everything builds in Docker; the host needs no Rust toolchain.
 
-IMAGE ?= ghcr.io/bmurray/valkey-oidc:dev
-MODULE_IMAGE ?= ghcr.io/bmurray/valkey-oidc-module:dev
+IMAGE ?= ghcr.io/bmurray/valkey-oidc-module:dev
 
 .PHONY: test dist image integration clean
 
@@ -13,12 +12,12 @@ test:
 dist:
 	docker build --target dist --output type=local,dest=dist .
 
-# The Valkey image with the module, and the init-container image.
+# The init-container image (the only image this repo builds).
 image:
 	docker build -t $(IMAGE) .
-	docker build -f Dockerfile.module -t $(MODULE_IMAGE) .
 
-# Valkey with the module against a local HTTPS issuer.
+# A stock Valkey image, given the module by the init-container image, against
+# a local HTTPS issuer.
 integration: dist image
 	hack/integration.sh $(IMAGE) dist/mint
 

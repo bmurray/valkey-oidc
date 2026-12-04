@@ -148,7 +148,7 @@ tls-auth-clients no
 user default off
 user agentorange on resetpass ~* &* +@all -@admin
 
-loadmodule /usr/lib/valkey/modules/libvalkey_oidc.so issuer https://oidc.bmurray.ca audience valkey map system:serviceaccount:ao-acme:agentorange=agentorange
+loadmodule /opt/valkey-oidc/libvalkey_oidc.so issuer https://oidc.bmurray.ca audience valkey map system:serviceaccount:ao-acme:agentorange=agentorange
 ```
 
 ## Kubernetes
@@ -159,9 +159,18 @@ JWKS at an HTTPS URL Valkey can reach (`--service-account-issuer` and
 already). Clients mount a projected token with the `valkey` audience and
 re-read it on every new connection, because the kubelet rotates it.
 
-The Valkey side: a cert-manager Certificate (ECDSA P-384) for TLS, the config
-above in a ConfigMap, and TCP probes, since an unauthenticated client can't
-even `PING`.
+The Valkey side runs the official, unmodified `valkey/valkey` image. The
+module comes from the init-container image
+`ghcr.io/bmurray/valkey-oidc-module:<tag>` (the only image this repo
+publishes; there is deliberately no Valkey image with the module built in).
+Its default command copies `libvalkey_oidc.so` into `/opt/valkey-oidc` and
+exits; an `emptyDir` shares it with Valkey. Add a cert-manager Certificate
+(ECDSA P-384) for TLS, the config above in a ConfigMap, and TCP probes, since
+an unauthenticated client can't even `PING`.
+
+The module needs a glibc-based image with glibc 2.36 or newer (Debian 12 or
+later, which the official images are); musl (Alpine) images are not
+supported. It needs no CA bundle. Pin both images by digest in production.
 
 ```yaml
 apiVersion: cert-manager.io/v1
@@ -183,18 +192,24 @@ spec:
   template:
     metadata: { labels: { app: valkey } }
     spec:
+      initContainers:
+        - name: valkey-oidc
+          image: ghcr.io/bmurray/valkey-oidc-module:<tag>
+          volumeMounts: [{ name: valkey-oidc, mountPath: /opt/valkey-oidc }]
       containers:
         - name: valkey
-          image: ghcr.io/bmurray/valkey-oidc:<tag>
+          image: valkey/valkey:8.1   # unmodified; pin by digest
           args: [valkey-server, /etc/valkey/valkey.conf]
           ports: [{ name: valkey, containerPort: 6379 }]
           readinessProbe: { tcpSocket: { port: valkey }, periodSeconds: 5 }
           livenessProbe: { tcpSocket: { port: valkey }, periodSeconds: 10, failureThreshold: 6 }
           volumeMounts:
+            - { name: valkey-oidc, mountPath: /opt/valkey-oidc, readOnly: true }
             - { name: config, mountPath: /etc/valkey, readOnly: true }
             - { name: tls, mountPath: /tls, readOnly: true }
             - { name: data, mountPath: /data }
       volumes:
+        - { name: valkey-oidc, emptyDir: {} }
         - { name: config, configMap: { name: valkey-config } }  # valkey.conf from above
         - { name: tls, secret: { secretName: valkey-tls } }
   volumeClaimTemplates:
@@ -236,33 +251,6 @@ rdb := redis.NewClient(&redis.Options{
 })
 ```
 
-### With a stock Valkey image
-
-To keep running the unmodified `valkey/valkey` image, deliver the module with
-the init-container image `ghcr.io/bmurray/valkey-oidc-module:<tag>`, built from
-[`Dockerfile.module`](Dockerfile.module). Its default command copies
-`libvalkey_oidc.so` into `/opt/valkey-oidc` and exits; share that directory
-through an `emptyDir`:
-
-```yaml
-spec:
-  initContainers:
-    - name: valkey-oidc
-      image: ghcr.io/bmurray/valkey-oidc-module:<tag>
-      volumeMounts: [{ name: valkey-oidc, mountPath: /opt/valkey-oidc }]
-  containers:
-    - name: valkey
-      image: valkey/valkey:8.1   # unmodified
-      volumeMounts: [{ name: valkey-oidc, mountPath: /opt/valkey-oidc, readOnly: true }]
-  volumes:
-    - { name: valkey-oidc, emptyDir: {} }
-```
-
-and `loadmodule /opt/valkey-oidc/libvalkey_oidc.so ...`. The module needs a
-glibc-based image with glibc 2.36 or newer (Debian 12 or later, which the
-official images are); musl (Alpine) images are not supported. It needs no CA
-bundle. Pin both images by digest in production.
-
 ## When a login fails
 
 The client always sees `WRONGPASS token rejected`. The server log says why,
@@ -290,19 +278,20 @@ Everything builds in Docker; the host needs only Docker and make.
 
 ```
 make test          # rustfmt, clippy and the unit tests
-make image         # ghcr.io/bmurray/valkey-oidc:dev and ghcr.io/bmurray/valkey-oidc-module:dev
-make integration   # builds the image, then runs hack/integration.sh against it
+make image         # ghcr.io/bmurray/valkey-oidc-module:dev
+make integration   # builds it, then runs hack/integration.sh with it
 ```
 
 The verification rules live in a pure function (`token::verify`), and the
 unit tests drive it with keys generated at test time. The integration test
 ([`hack/integration.sh`](hack/integration.sh)) starts a throwaway HTTPS
 issuer ([`hack/issuer.py`](hack/issuer.py)) with its own CA (passed to the
-module as `ca_file`), starts Valkey with TLS and the module, mints tokens with
+module as `ca_file`), copies the module out of the init-container image into a
+volume, starts a stock Valkey with TLS and that volume, mints tokens with
 [`hack/mint.rs`](hack/mint.rs), and checks the accept and deny cases end to
 end, including a key rotation picked up through the refetch path. It
 generates every key at run time and removes everything when it exits.
 
 The module is built on Debian 12 (glibc 2.36) with the Rust toolchain pinned
-in [`rust-toolchain.toml`](rust-toolchain.toml); the runtime image is the
-official Valkey 8.1 image, pinned by digest.
+in [`rust-toolchain.toml`](rust-toolchain.toml); it is tested in the official
+Valkey 8.1 image, pinned by digest.

@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Integration test: the module in a real Valkey, against a local HTTPS
-# issuer, driven by valkey-cli. Needs Docker, the image under test, and the
-# mint tool (both built by `make integration`).
+# Integration test: the module in a real, unmodified Valkey, against a local
+# HTTPS issuer, driven by valkey-cli. The module arrives the way it does in
+# Kubernetes: the init-container image under test copies it into a shared
+# volume, which Valkey mounts read-only at /opt/valkey-oidc. Needs Docker, the
+# init-container image, and the mint tool (both built by `make integration`).
 #
-#   hack/integration.sh [image] [mint]
+#   hack/integration.sh [module-image] [mint]
 #
 # Everything (CA, certificates, signing keys) is generated into a temporary
-# directory and removed on exit, along with the containers and network.
+# directory and removed on exit, along with the containers, volume and network.
 set -euo pipefail
 
-IMAGE=${1:-ghcr.io/bmurray/valkey-oidc:dev}
+MODULE_IMAGE=${1:-ghcr.io/bmurray/valkey-oidc-module:dev}
 MINT=$(realpath "${2:-dist/mint}")
 HERE=$(dirname "$(realpath "$0")")
+# The stock Valkey image the module is tested in.
+VALKEY=valkey/valkey:8.1@sha256:5032c4dd7abe08d6fd9382054608183e2bf1f7e3895ef619b8784698454325f7
+SO=/opt/valkey-oidc/libvalkey_oidc.so
 # Python and openssl for the issuer and the certificates.
 TOOLS=python:3-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
@@ -23,9 +28,15 @@ chmod 755 "$work" # Valkey reads its config and certificates here as uid 999
 cleanup() {
 	docker rm -f "$id-valkey" "$id-issuer" >/dev/null 2>&1 || true
 	docker network rm "$id" >/dev/null 2>&1 || true
+	docker volume rm "$id-module" >/dev/null 2>&1 || true
 	rm -rf "$work"
 }
 trap cleanup EXIT
+
+# --- the init container: copy the module into a volume, as an emptyDir would get it
+docker volume create "$id-module" >/dev/null
+docker run --rm -v "$id-module:/opt/valkey-oidc" "$MODULE_IMAGE" >/dev/null
+mod=(-v "$id-module:/opt/valkey-oidc:ro")
 
 pass=0
 fail=0
@@ -75,9 +86,9 @@ user default off
 user agentorange on resetpass ~* &* +@all -@admin
 user other on resetpass ~* &* +@all -@admin
 user pwuser on >hunter2 ~* &* +@all
-loadmodule /usr/lib/valkey/modules/libvalkey_oidc.so issuer $ISS audience valkey ca_file /w/ca.crt map $NS:agentorange=agentorange map $NS:other=other
+loadmodule $SO issuer $ISS audience valkey ca_file /w/ca.crt map $NS:agentorange=agentorange map $NS:other=other
 EOF
-docker run -d --name "$id-valkey" --network "$id" -v "$work:/w:ro" "$IMAGE" valkey-server /w/valkey.conf >/dev/null
+docker run -d --name "$id-valkey" --network "$id" -v "$work:/w:ro" "${mod[@]}" "$VALKEY" valkey-server /w/valkey.conf >/dev/null
 
 for _ in $(seq 60); do
 	docker logs "$id-valkey" 2>&1 | grep -q '<oidc> JWKS has 1 key' && break
@@ -187,10 +198,10 @@ expect_ok "original key still accepted" agentorange "$good"
 badload() { # badload <name> <expected log text> <module args...>
 	local name=$1 want=$2 out
 	shift 2
-	if out=$(docker run --rm "$IMAGE" valkey-server --port 0 \
-		--loadmodule /usr/lib/valkey/modules/libvalkey_oidc.so "$@" 2>&1); then
+	if out=$(docker run --rm "${mod[@]}" "$VALKEY" valkey-server --port 0 \
+		--loadmodule "$SO" "$@" 2>&1); then
 		bad "$name" "Valkey started"
-	elif [[ $out == *"$want"* && $out == *"Module /usr/lib/valkey/modules/libvalkey_oidc.so initialization failed"* ]]; then
+	elif [[ $out == *"$want"* && $out == *"Module $SO initialization failed"* ]]; then
 		ok "$name"
 	else
 		bad "$name" "$out"

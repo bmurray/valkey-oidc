@@ -4,7 +4,7 @@ on:
     tags: ['v*']
 jobs:
   release:
-    name: Publish images
+    name: Publish the init-container image
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -12,20 +12,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Don't publish anything the integration test hasn't passed on.
+      # The integration test builds the image and checks it in a stock Valkey;
+      # the image pushed is that same build.
       - name: Integration test
-        run: make integration
+        run: make integration IMAGE=ghcr.io/${{ github.repository_owner }}/valkey-oidc-module:${{ github.ref_name }}
 
-      - name: Publish images
+      # Only the init-container image is published: there is deliberately no
+      # Valkey image with the module built in.
+      - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          owner="ghcr.io/${{ github.repository_owner }}"
-          for pair in "valkey-oidc:Dockerfile" "valkey-oidc-module:Dockerfile.module"; do
-            name=${pair%%:*}; file=${pair#*:}
-            docker build -f "$file" \
-              --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
-              -t "$owner/$name:${GITHUB_REF_NAME}" .
-            docker push "$owner/$name:${GITHUB_REF_NAME}"
-          done
+          docker push "ghcr.io/${{ github.repository_owner }}/valkey-oidc-module:${GITHUB_REF_NAME}"
